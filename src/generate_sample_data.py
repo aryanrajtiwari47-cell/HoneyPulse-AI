@@ -1,7 +1,7 @@
 """Generate realistic isolated Cowrie SSH/Telnet IoT honeypot JSON session logs.
 
-100% safe, offline, and reproducible — models ~91% repetitive brute-force noise
-and ~9% post-compromise Mirai/Mozi/Recon IoT intrusions across rotating IPs so
+100% safe, offline, and reproducible — models ~91.7% repetitive brute-force noise
+and ~8.3% post-compromise Mirai/Mozi/Recon IoT intrusions across rotating IPs so
 Attacker Behavioral DNA clustering can be demonstrated cleanly.
 """
 
@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import random
+import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, List, Optional
 
 from src.config import DATA_DIR, SAMPLE_LOG_PATH
 
@@ -28,8 +30,9 @@ DEFAULT_CREDS = [
     ("root", "juantech"),
 ]
 
-# Repeating attacker command-sequence profiles (for Behavioral DNA across rotating IPs)
-ATTACK_PROFILES: list[dict[str, Any]] = [
+URL_RE = re.compile(r"https?://[^\s'\";]+")
+
+ATTACK_PROFILES: List[dict[str, Any]] = [
     {
         "dna_label": "Mirai-Dropper Cluster #1",
         "family": "Mirai-ARM7",
@@ -88,16 +91,21 @@ def _make_ip(rng: random.Random, subnet: str = "192.168.56") -> str:
     return f"{subnet}.{rng.randint(10, 245)}"
 
 
+def _extract_first_url(cmd: str) -> Optional[str]:
+    match = URL_RE.search(cmd)
+    return match.group(0) if match else None
+
+
 def generate_cowrie_dataset(
     total_sessions: int = 120,
     critical_sessions: int = 10,
     seed: int = 42,
     output_path: Path = SAMPLE_LOG_PATH,
-) -> list[dict[str, Any]]:
-    """Generate a list of Cowrie-format JSON events and save as NDJSON/JSON."""
+) -> List[dict[str, Any]]:
+    """Generate a list of Cowrie-format JSON events and save to disk."""
     rng = random.Random(seed)
     base_time = datetime(2026, 12, 7, 8, 0, 0, tzinfo=timezone.utc)
-    events: list[dict[str, Any]] = []
+    events: List[dict[str, Any]] = []
 
     critical_indices = set(rng.sample(range(total_sessions), k=min(critical_sessions, total_sessions)))
 
@@ -123,7 +131,6 @@ def generate_cowrie_dataset(
         )
 
         if not is_critical:
-            # Noisy automated brute-force scan (91%+ of traffic)
             attempts = rng.randint(1, 5)
             for a in range(attempts):
                 user, pwd = rng.choice(DEFAULT_CREDS)
@@ -139,19 +146,19 @@ def generate_cowrie_dataset(
                         "sensor": sensor,
                     }
                 )
+            dur = round(rng.uniform(0.8, 3.2), 2)
             events.append(
                 {
                     "eventid": "cowrie.session.closed",
-                    "timestamp": (ts + timedelta(seconds=round(rng.uniform(0.8, 3.2), 2))).isoformat(),
+                    "timestamp": (ts + timedelta(seconds=dur)).isoformat(),
                     "session": session_id,
                     "src_ip": src_ip,
-                    "duration": round(rng.uniform(0.8, 3.2), 2),
+                    "duration": dur,
                     "sensor": sensor,
                 }
             )
         else:
             profile = ATTACK_PROFILES[idx % len(ATTACK_PROFILES)]
-            # 1-2 failed attempts then login success + post-compromise commands
             for a in range(rng.randint(1, 2)):
                 user, pwd = rng.choice(DEFAULT_CREDS)
                 events.append(
@@ -192,16 +199,15 @@ def generate_cowrie_dataset(
                         "sensor": profile["sensor"],
                     }
                 )
-                if "wget " in cmd or "curl " in cmd:
+                extracted_url = _extract_first_url(cmd)
+                if extracted_url:
                     events.append(
                         {
                             "eventid": "cowrie.session.file_download",
                             "timestamp": (cmd_time + timedelta(milliseconds=450)).isoformat(),
                             "session": session_id,
                             "src_ip": src_ip,
-                            "url": "http://198.51.100.44/bins/mirai.arm7"
-                            if "mirai" in cmd
-                            else ("http://203.0.113.77:8080/mozi.m" if "mozi" in cmd else "http://203.0.113.91/exfil"),
+                            "url": extracted_url,
                             "outfile": f"/tmp/payload_{idx}_{c_idx}",
                             "sensor": profile["sensor"],
                         }
@@ -224,10 +230,10 @@ def generate_cowrie_dataset(
     return events
 
 
-def make_live_replay_attack(src_ip: str = "192.168.56.99") -> list[dict[str, Any]]:
-    """Return a fresh simulated Mirai-ARM7 attack session for the live demo button."""
+def make_live_replay_attack(src_ip: str = "192.168.56.99") -> List[dict[str, Any]]:
+    """Return a unique simulated Mirai-ARM7 attack session for the live demo button."""
     now = datetime.now(timezone.utc)
-    sid = f"hp-live-{now.strftime('%H%M%S')}"
+    sid = f"hp-live-{now.strftime('%H%M%S')}-{uuid.uuid4().hex[:6]}"
     return [
         {
             "eventid": "cowrie.session.connect",

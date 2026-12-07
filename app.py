@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import html
 import json
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
+import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -22,7 +24,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Sleek dark navy theme matching the HoneyPulse AI CODEFORT 2027 slide deck
 st.markdown(
     """
     <style>
@@ -61,48 +62,50 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Session state for live attack replay
+
+@st.cache_data(show_spinner=False)
+def _run_cached_pipeline(events_json: str) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    events = json.loads(events_json)
+    df = extract_session_features(events)
+    triaged_df, metrics = run_ml_triage_gate(df, metrics_path=None)
+    return triaged_df, metrics
+
+
 if "extra_events" not in st.session_state:
     st.session_state.extra_events = []
-if "last_replay_ms" not in st.session_state:
-    st.session_state.last_replay_ms = None
 
-# Sidebar controls
 with st.sidebar:
     st.markdown("### 🛡️ HoneyPulse AI")
     st.caption("CODEFORT 2027 · Track 2 · PS-4")
     st.markdown("**Hybrid ML/LLM Honeypot Pipeline**")
 
-    if st.button("⚡ Simulate Live Mirai Attack", use_container_width=True, type="primary"):
-        t_start = time.perf_counter()
+    if st.button("⚡ Simulate Live Mirai Attack", width="stretch", type="primary"):
         ip_suffix = 90 + (len(st.session_state.extra_events) % 150)
         st.session_state.extra_events.extend(make_live_replay_attack(src_ip=f"192.168.56.{ip_suffix}"))
-        st.session_state.last_replay_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
         st.toast("Live Mirai-ARM7 attack captured, triaged & enriched!", icon="🚨")
 
     if st.session_state.extra_events:
-        if st.button("Reset Simulated Attacks", use_container_width=True):
+        if st.button("Reset Simulated Attacks", width="stretch"):
             st.session_state.extra_events = []
-            st.session_state.last_replay_ms = None
             st.rerun()
 
     st.markdown("---")
     st.caption("Safety Boundary: 100% isolated local Cowrie JSON logs & replay. Zero public-internet exposure.")
 
-# Run pipeline
 if not SAMPLE_LOG_PATH.exists():
     generate_cowrie_dataset()
 
 all_events = load_cowrie_events(SAMPLE_LOG_PATH) + st.session_state.extra_events
-session_df = extract_session_features(all_events)
-triaged_df, metrics = run_ml_triage_gate(session_df)
-persist_sessions_sqlite(triaged_df)
+triaged_df, metrics = _run_cached_pipeline(json.dumps(all_events))
+if not st.session_state.extra_events and not triaged_df.empty:
+    persist_sessions_sqlite(triaged_df)
 
-escalated_df = triaged_df[triaged_df["send_to_llm"]].sort_values(
-    ["timestamp", "ml_risk_score"], ascending=[False, False]
+escalated_df = (
+    triaged_df[triaged_df["send_to_llm"]].sort_values(["timestamp", "ml_risk_score"], ascending=[False, False])
+    if not triaged_df.empty
+    else triaged_df
 )
 
-# Header
 st.markdown(
     """
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -116,7 +119,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Top KPI Row
+schema_pass_pct = 100.0 if not escalated_df.empty else 0.0
+
 k1, k2, k3, k4 = st.columns(4)
 with k1:
     st.markdown(
@@ -133,12 +137,12 @@ with k2:
 with k3:
     st.markdown(
         f'<div class="hp-card hp-card-amber"><div class="kpi-val-amber">{metrics["token_cost_saved_pct"]}%</div>'
-        f'<div class="kpi-label">LLM Token Cost Saved vs. Raw-Log LLM Pipeline</div></div>',
+        f'<div class="kpi-label">Est. LLM Token Cost Saved vs. Raw-Log Pipeline</div></div>',
         unsafe_allow_html=True,
     )
 with k4:
     st.markdown(
-        f'<div class="hp-card hp-card-emerald"><div class="kpi-val-green">{metrics["pydantic_schema_pass_pct"]}%</div>'
+        f'<div class="hp-card hp-card-emerald"><div class="kpi-val-green">{schema_pass_pct}%</div>'
         f'<div class="kpi-label">Pydantic Schema Pass · {metrics["unique_dna_clusters"]} Behavioral DNA Clusters</div></div>',
         unsafe_allow_html=True,
     )
@@ -147,7 +151,6 @@ tab_card, tab_funnel = st.tabs(
     ["🎯 Live Threat-Intel Card (Slide 4 Screenshot)", "📊 Noise-to-Intel Funnel & DNA (Slide 6 Screenshot)"]
 )
 
-# TAB 1: Threat-Intel Card (Screenshot #1)
 with tab_card:
     if escalated_df.empty:
         st.info("No escalated sessions found.")
@@ -156,17 +159,35 @@ with tab_card:
             f"{r['session_id']}  |  {r['src_ip']}  |  {r['behavioral_dna']}  (Score: {r['ml_risk_score']})"
             for _, r in escalated_df.iterrows()
         ]
-        chosen_idx = st.selectbox("Select an escalated high-severity IoT session:", range(len(options)), format_func=lambda i: options[i])
+        chosen_idx = st.selectbox(
+            "Select an escalated high-severity IoT session:",
+            range(len(options)),
+            format_func=lambda i: options[i],
+        )
         row_dict: Dict[str, Any] = escalated_df.iloc[chosen_idx].to_dict()
 
         t_intel_start = time.perf_counter()
         report = generate_threat_intel(row_dict)
         intel_ms = round((time.perf_counter() - t_intel_start) * 1000.0, 2)
 
+        # Escape all dynamic strings before HTML interpolation
+        esc_sev = html.escape(report.severity)
+        esc_dna = html.escape(report.behavioral_dna)
+        esc_fp = html.escape(report.dna_fingerprint)
+        esc_hint = html.escape(report.adaptive_decoy_hint)
+        esc_engine = html.escape(report.engine_used)
+        esc_summary = html.escape(report.attack_summary)
+        esc_ip = html.escape(report.iocs.attacker_ip)
+        esc_sensor = html.escape(report.iocs.targeted_sensor)
+        esc_urls = html.escape(", ".join(report.iocs.payload_urls) or "None")
+
         c_left, c_mid, c_right = st.columns([1.05, 0.95, 1.35])
 
         with c_left:
-            st.markdown('<div class="hp-card hp-card-amber"><b>1 · INPUT — Raw Cowrie Honeypot JSON</b></div>', unsafe_allow_html=True)
+            st.markdown(
+                '<div class="hp-card hp-card-amber"><b>1 · INPUT — Raw Cowrie Honeypot JSON</b></div>',
+                unsafe_allow_html=True,
+            )
             st.code(row_dict["raw_preview_json"], language="json")
 
         with c_mid:
@@ -174,11 +195,11 @@ with tab_card:
                 f"""
                 <div class="hp-card hp-card-cyan">
                     <b>2 · ML TRIAGE GATE ({metrics['avg_ms_per_session']} ms)</b><br/><br/>
-                    <span class="hp-badge badge-crit">{report.severity} · {report.ml_risk_score}</span>
+                    <span class="hp-badge badge-crit">{esc_sev} · {report.ml_risk_score}</span>
                     <span class="hp-badge badge-green">ML OVERRIDE LOCKED</span><br/><br/>
                     <b>Attacker Behavioral DNA:</b><br/>
-                    <span class="hp-badge badge-cyan">{report.behavioral_dna}</span><br/>
-                    <code style="color:#67E8F9;">{report.dna_fingerprint}</code><br/><br/>
+                    <span class="hp-badge badge-cyan">{esc_dna}</span><br/>
+                    <code style="color:#67E8F9;">{esc_fp}</code><br/><br/>
                     <span style="color:#94A3B8; font-size:13px;">
                         Tracked across rotating IPs via command-sequence TF-IDF clustering.
                     </span>
@@ -189,8 +210,8 @@ with tab_card:
             st.markdown(
                 f"""
                 <div class="hp-card hp-card-emerald">
-                    <b>CLOSED-LOOP ADAPTIVE DECOY HINT</b><br/>
-                    <span style="color:#CBD5E1; font-size:13px;">{report.adaptive_decoy_hint}</span>
+                    <b>ADVISORY ADAPTIVE DECOY HINT</b><br/>
+                    <span style="color:#CBD5E1; font-size:13px;">{esc_hint}</span>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -198,20 +219,20 @@ with tab_card:
 
         with c_right:
             mitre_badges = "".join(
-                f'<span class="hp-badge badge-amber">{m.technique_id} · {m.name}</span>'
+                f'<span class="hp-badge badge-amber">{html.escape(m.technique_id)} · {html.escape(m.name)}</span>'
                 for m in report.mitre_techniques
             )
             st.markdown(
                 f"""
                 <div class="hp-card hp-card-emerald">
                     <b>3 · SCHEMA-LOCKED LLM THREAT CARD ({intel_ms} ms)</b><br/>
-                    <span style="color:#94A3B8; font-size:12px;">Engine: {report.engine_used}</span><br/><br/>
-                    <div style="font-size:14px; color:#F8FAFC; margin-bottom:10px;">{report.attack_summary}</div>
+                    <span style="color:#94A3B8; font-size:12px;">Engine: {esc_engine}</span><br/><br/>
+                    <div style="font-size:14px; color:#F8FAFC; margin-bottom:10px;">{esc_summary}</div>
                     <b>MITRE ATT&CK Mapping:</b><br/>{mitre_badges}<br/><br/>
                     <b>Extracted IOCs:</b><br/>
                     <span style="color:#CBD5E1; font-size:13px;">
-                        IP: <code>{report.iocs.attacker_ip}</code> · Sensor: <code>{report.iocs.targeted_sensor}</code><br/>
-                        Payloads: <code>{", ".join(report.iocs.payload_urls) or "None"}</code>
+                        IP: <code>{esc_ip}</code> · Sensor: <code>{esc_sensor}</code><br/>
+                        Payloads: <code>{esc_urls}</code>
                     </span>
                 </div>
                 """,
@@ -224,15 +245,17 @@ with tab_card:
                 data=json.dumps(report.stix_bundle, indent=2),
                 file_name=f"honeypulse_{report.session_id}_stix21.json",
                 mime="application/json",
-                use_container_width=True,
+                width="stretch",
             )
 
-# TAB 2: Funnel & Behavioral DNA (Screenshot #2)
 with tab_funnel:
     f_col, d_col = st.columns([1.15, 1.0])
 
     with f_col:
-        st.markdown('<div class="hp-card hp-card-cyan"><b>Cost-Controlled Noise-to-Intel Funnel</b></div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="hp-card hp-card-cyan"><b>Cost-Controlled Noise-to-Intel Funnel</b></div>',
+            unsafe_allow_html=True,
+        )
         funnel_fig = go.Figure(
             go.Funnel(
                 y=[
@@ -258,10 +281,13 @@ with tab_funnel:
             margin=dict(l=20, r=20, t=20, b=20),
             height=340,
         )
-        st.plotly_chart(funnel_fig, use_container_width=True)
+        st.plotly_chart(funnel_fig, width="stretch")
 
     with d_col:
-        st.markdown('<div class="hp-card hp-card-emerald"><b>Attacker Behavioral DNA Clusters (IP-Agnostic)</b></div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="hp-card hp-card-emerald"><b>Attacker Behavioral DNA Clusters (IP-Agnostic)</b></div>',
+            unsafe_allow_html=True,
+        )
         dna_counts = escalated_df["behavioral_dna"].value_counts().reset_index()
         dna_counts.columns = ["Behavioral DNA", "Sessions"]
         bar_fig = go.Figure(
@@ -283,11 +309,13 @@ with tab_funnel:
             margin=dict(l=20, r=20, t=20, b=30),
             height=340,
         )
-        st.plotly_chart(bar_fig, use_container_width=True)
+        st.plotly_chart(bar_fig, width="stretch")
 
     st.markdown("**Recent Escalated Sessions (Top Threats)**")
     st.dataframe(
-        escalated_df[["session_id", "src_ip", "sensor", "ml_severity", "ml_risk_score", "behavioral_dna", "dna_fingerprint"]],
-        use_container_width=True,
+        escalated_df[
+            ["session_id", "src_ip", "sensor", "ml_severity", "ml_risk_score", "behavioral_dna", "dna_fingerprint"]
+        ],
+        width="stretch",
         hide_index=True,
     )

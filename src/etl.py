@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
@@ -11,6 +12,33 @@ from typing import Any, Dict, List
 import pandas as pd
 
 from src.config import DB_PATH, SAMPLE_LOG_PATH
+
+SESSION_COLUMNS = [
+    "session_id",
+    "timestamp",
+    "src_ip",
+    "protocol",
+    "sensor",
+    "failed_logins",
+    "login_success",
+    "command_count",
+    "has_download",
+    "has_chmod_exec",
+    "has_persistence",
+    "has_recon",
+    "has_shell_escalation",
+    "duration_sec",
+    "commands_text",
+    "download_urls",
+    "credentials_used",
+    "raw_preview_json",
+]
+
+_CHMOD_EXEC_RE = re.compile(r"(?:^|[;\s|&])(?:chmod\s+|\./[^\s]+)")
+_SHELL_ESC_RE = re.compile(r"(?:^|[;\s|&])(?:enable|system|shell|busybox)(?:$|[;\s|&])")
+_DOWNLOAD_RE = re.compile(r"(?:^|[;\s|&])(?:wget|curl)\s+")
+_PERSIST_RE = re.compile(r"(?:crontab|@reboot|/etc/rc\.)")
+_RECON_RE = re.compile(r"(?:/etc/passwd|/etc/shadow|\buname\b|\bnetstat\b|/proc/cpuinfo)")
 
 
 def load_cowrie_events(log_path: Path = SAMPLE_LOG_PATH) -> List[Dict[str, Any]]:
@@ -25,17 +53,20 @@ def load_cowrie_events(log_path: Path = SAMPLE_LOG_PATH) -> List[Dict[str, Any]]
 
 def extract_session_features(events: List[Dict[str, Any]]) -> pd.DataFrame:
     """Aggregate raw Cowrie events into one feature row per honeypot session."""
+    if not events:
+        return pd.DataFrame(columns=SESSION_COLUMNS)
+
     grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for ev in events:
-        sid = ev.get("session", "unknown")
+        sid = str(ev.get("session", "unknown"))
         grouped[sid].append(ev)
 
     rows: List[Dict[str, Any]] = []
     for sid, evs in grouped.items():
-        src_ip = next((e.get("src_ip", "0.0.0.0") for e in evs if e.get("src_ip")), "0.0.0.0")
-        protocol = next((e.get("protocol", "ssh") for e in evs if e.get("protocol")), "ssh")
-        sensor = next((e.get("sensor", "iot-decoy-01") for e in evs if e.get("sensor")), "iot-decoy-01")
-        timestamp = next((e.get("timestamp", "") for e in evs if e.get("timestamp")), "")
+        src_ip = next((str(e.get("src_ip")) for e in evs if e.get("src_ip")), "0.0.0.0")
+        protocol = next((str(e.get("protocol")) for e in evs if e.get("protocol")), "ssh")
+        sensor = next((str(e.get("sensor")) for e in evs if e.get("sensor")), "iot-decoy-01")
+        timestamp = next((str(e.get("timestamp")) for e in evs if e.get("timestamp")), "")
 
         failed_logins = sum(1 for e in evs if e.get("eventid") == "cowrie.login.failed")
         login_success = int(any(e.get("eventid") == "cowrie.login.success" for e in evs))
@@ -58,15 +89,12 @@ def extract_session_features(events: List[Dict[str, Any]]) -> pd.DataFrame:
             0.0,
         )
 
-        has_download = int(bool(download_urls) or "wget " in cmd_blob or "curl " in cmd_blob)
-        has_chmod_exec = int("chmod " in cmd_blob or "./." in cmd_blob or "./" in cmd_blob)
-        has_persistence = int("crontab" in cmd_blob or "@reboot" in cmd_blob or "/etc/rc" in cmd_blob)
-        has_recon = int(
-            any(k in cmd_blob for k in ("/etc/passwd", "/etc/shadow", "uname", "netstat", "cpuinfo"))
-        )
-        has_shell_escalation = int(any(k in cmd_blob for k in ("enable", "system", "shell", "busybox")))
+        has_download = int(bool(download_urls) or bool(_DOWNLOAD_RE.search(cmd_blob)))
+        has_chmod_exec = int(bool(_CHMOD_EXEC_RE.search(cmd_blob)))
+        has_persistence = int(bool(_PERSIST_RE.search(cmd_blob)))
+        has_recon = int(bool(_RECON_RE.search(cmd_blob)))
+        has_shell_escalation = int(bool(_SHELL_ESC_RE.search(cmd_blob)))
 
-        # Compact raw snippet for UI / Slide proof
         raw_preview = [
             {k: v for k, v in e.items() if k in ("eventid", "src_ip", "username", "password", "input", "url")}
             for e in evs
@@ -102,7 +130,7 @@ def extract_session_features(events: List[Dict[str, Any]]) -> pd.DataFrame:
             }
         )
 
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=SESSION_COLUMNS)
 
 
 def persist_sessions_sqlite(df: pd.DataFrame, db_path: Path = DB_PATH) -> None:
