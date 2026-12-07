@@ -89,10 +89,16 @@ def _empty_metrics() -> Dict[str, Any]:
 def run_ml_triage_gate(
     df: pd.DataFrame,
     metrics_path: Optional[Path] = METRICS_PATH,
+    high_threshold: float = ML_HIGH_THRESHOLD,
+    critical_threshold: float = ML_CRITICAL_THRESHOLD,
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """Run IsolationForest + deterministic risk scoring + Behavioral DNA clustering.
 
-    Pass metrics_path=None to avoid writing global metrics during tests or ephemeral replays.
+    Args:
+        df: Session feature DataFrame from extract_session_features().
+        metrics_path: Optional path to write metrics JSON (pass None for tests/replays).
+        high_threshold: Interactive ML gate cutoff (sessions >= high_threshold escalate to LLM).
+        critical_threshold: Cutoff for CRITICAL severity label.
     """
     t0 = time.perf_counter()
     out = df.copy()
@@ -101,6 +107,8 @@ def run_ml_triage_gate(
         for col in TRIAGED_EXTRA_COLS:
             out[col] = pd.Series(dtype=object)
         return out, _empty_metrics()
+
+    effective_critical = max(critical_threshold, high_threshold + 0.12)
 
     X = out[FEATURE_COLS].fillna(0.0).to_numpy(dtype=float)
     scaler = StandardScaler()
@@ -131,10 +139,10 @@ def run_ml_triage_gate(
         if override and score < 0.85:
             score = round(max(score, 0.88), 2)
 
-        if score >= ML_CRITICAL_THRESHOLD:
+        if score >= effective_critical:
             sev = "CRITICAL"
             escalate = True
-        elif score >= ML_HIGH_THRESHOLD:
+        elif score >= high_threshold:
             sev = "HIGH"
             escalate = True
         else:
@@ -195,6 +203,7 @@ def run_ml_triage_gate(
         "token_cost_saved_pct": token_savings_pct,
         "unique_dna_clusters": int(out.loc[out["send_to_llm"], "behavioral_dna"].nunique()),
         "pydantic_schema_pass_pct": None,
+        "active_threshold": round(float(high_threshold), 2),
     }
 
     if metrics_path is not None:

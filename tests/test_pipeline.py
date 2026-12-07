@@ -30,6 +30,10 @@ def test_etl_and_ml_noise_filtering(tmp_path):
     assert metrics["token_cost_saved_pct"] >= 85.0
     assert "behavioral_dna" in triaged.columns
 
+    # Higher ML threshold should escalate <= sessions than lower threshold
+    _, metrics_strict = run_ml_triage_gate(df, metrics_path=None, high_threshold=0.85)
+    assert metrics_strict["escalated_to_llm"] <= metrics["escalated_to_llm"]
+
 
 def test_empty_input_and_ndjson_support(tmp_path):
     empty_df = extract_session_features([])
@@ -46,15 +50,16 @@ def test_empty_input_and_ndjson_support(tmp_path):
     assert len(loaded) == len(sample_events)
 
 
-def test_mirai_mips_url_and_unique_live_replay_ids(tmp_path):
+def test_mirai_mips_url_and_3_live_scenarios(tmp_path):
     log_path = tmp_path / "cowrie_mips.json"
     events = generate_cowrie_dataset(total_sessions=40, critical_sessions=12, seed=42, output_path=log_path)
     downloads = [e["url"] for e in events if e.get("eventid") == "cowrie.session.file_download"]
     assert any("mirai.mips" in u for u in downloads)
 
-    r1 = make_live_replay_attack("192.168.56.10")
-    r2 = make_live_replay_attack("192.168.56.11")
-    assert r1[0]["session"] != r2[0]["session"]
+    r1 = make_live_replay_attack("192.168.56.10", attack_type="mirai_arm7")
+    r2 = make_live_replay_attack("192.168.56.11", attack_type="mozi_persist")
+    r3 = make_live_replay_attack("192.168.56.12", attack_type="recon_exfil")
+    assert len({r1[0]["session"], r2[0]["session"], r3[0]["session"]}) == 3
 
 
 def test_schema_locked_threat_intel_ip_validation_and_stix(tmp_path):
@@ -75,7 +80,6 @@ def test_schema_locked_threat_intel_ip_validation_and_stix(tmp_path):
     assert "T1110" in mitre_ids
     assert "T1105" in mitre_ids
 
-    # No failed logins -> should not emit T1110
     no_brute_row = dict(crit_row, failed_logins=0)
     no_brute_report = generate_threat_intel(no_brute_row, use_gemini=False)
     assert "T1110" not in {m.technique_id for m in no_brute_report.mitre_techniques}
@@ -147,4 +151,4 @@ def test_fastapi_endpoints():
 def test_streamlit_app_renders():
     at = AppTest.from_file("app.py", default_timeout=20).run()
     assert not at.exception
-    assert len(at.tabs) == 2
+    assert len(at.tabs) == 3
