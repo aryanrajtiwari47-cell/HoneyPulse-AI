@@ -50,3 +50,25 @@ uvicorn src.api:app --reload
 
 ## Safety Boundary
 All datasets and attack replays run **100% locally in isolation** using synthetic/replayed Cowrie JSON logs with zero public-internet exposure.
+
+## Project Structure
+
+```text
+HoneyPulse-AI/
+├── app.py                     # Streamlit SOC dashboard + live Mirai replay
+├── requirements.txt           # Python dependencies
+├── pytest.ini                 # Pytest configuration
+├── data/
+│   ├── cowrie_sample.json     # Synthetic 120-session Cowrie log dataset
+│   ├── honeypulse.db          # SQLite session store
+│   └── model_metrics.json     # ML triage & token-savings metrics
+├── src/
+│   ├── config.py              # Paths, thresholds, and Gemini settings
+│   ├── etl.py                 # Cowrie JSON/NDJSON loader, feature extraction, SQLite
+│   ├── ml_gate.py             # IsolationForest triage gate & Behavioral DNA clustering
+│   ├── llm_intel.py           # Schema-locked Gemini intel + deterministic STIX/defense fallback
+│   ├── api.py                 # FastAPI service
+│   └── generate_sample_data.py# Synthetic Cowrie dataset & live replay generator
+└── tests/
+    └── test_pipeline.py       # Unit & integration test suite
+```
