@@ -6,6 +6,7 @@ from functools import lru_cache
 from typing import Any, Dict, List
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 
 from src.config import SAMPLE_LOG_PATH
 from src.etl import extract_session_features, load_cowrie_events, persist_sessions_sqlite
@@ -17,6 +18,18 @@ app = FastAPI(
     title="HoneyPulse AI API",
     description="Cost-Controlled Honeypot-to-Threat-Intel Pipeline Using Hybrid ML & Schema-Locked LLM",
     version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
 )
 
 

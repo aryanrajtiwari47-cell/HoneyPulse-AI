@@ -6,3 +6,5 @@ __pycache__/
 data/honeypulse.db
 data/model_metrics.json
 .DS_Store
+frontend/node_modules/
+frontend/dist/
