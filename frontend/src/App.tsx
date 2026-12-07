@@ -425,49 +425,100 @@ export default function App() {
           </motion.div>
         </section>
 
-        {/* Smooth Tab Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800/80">
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/90 p-1 dark:border-slate-800 dark:bg-[#0b1120]">
+        {/* Prominent Judge-Friendly Navigation Dock */}
+        <section aria-label="Primary sections" className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-widest text-slate-500 dark:text-slate-400">
+              Interactive Views · Click to Switch
+            </span>
+            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <Lock className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
+              <span>Pydantic Schema Pass: </span>
+              <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                {metrics.pydantic_schema_pass_pct ?? 100}%
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {(
               [
-                { id: "workbench", label: "Threat Workbench", icon: ShieldAlert },
-                { id: "dna", label: "ML Funnel & DNA", icon: Radar },
-                { id: "roi", label: "Cost & ROI Simulator", icon: Activity },
+                {
+                  id: "workbench",
+                  step: "01",
+                  label: "Threat Workbench",
+                  subtitle: "Incident queue, risk gauge & terminal replay",
+                  icon: ShieldAlert,
+                },
+                {
+                  id: "dna",
+                  step: "02",
+                  label: "ML Funnel & DNA",
+                  subtitle: "Noise compression & IP-agnostic clustering",
+                  icon: Radar,
+                },
+                {
+                  id: "roi",
+                  step: "03",
+                  label: "Cost & ROI Simulator",
+                  subtitle: "Scale slider & monthly LLM savings",
+                  icon: Activity,
+                },
               ] as const
-            ).map(({ id, label, icon: Icon }) => {
+            ).map(({ id, step, label, subtitle, icon: Icon }) => {
               const isActive = activeTab === id;
               return (
                 <button
                   key={id}
                   onClick={() => setActiveTab(id)}
-                  className={`relative flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                  className={`group relative flex items-center gap-3.5 overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-200 ${
                     isActive
-                      ? "text-slate-900 dark:text-white"
-                      : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                      ? "border-cyan-500 bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-lg shadow-cyan-600/25 ring-2 ring-cyan-400/40 dark:border-cyan-400/70 dark:shadow-cyan-500/20"
+                      : "border-slate-200/90 bg-white/95 text-slate-800 shadow-sm hover:-translate-y-0.5 hover:border-cyan-400 hover:shadow-md dark:border-slate-700/80 dark:bg-[#0d1526] dark:text-slate-100 dark:hover:border-cyan-500/60"
                   }`}
                 >
                   {isActive && (
                     <motion.span
-                      layoutId="activeTabPill"
+                      layoutId="activeTabGlow"
                       transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                      className="absolute inset-0 rounded-lg border border-slate-200 bg-white shadow-sm dark:border-cyan-500/30 dark:bg-slate-800/90"
+                      className="pointer-events-none absolute inset-0 bg-gradient-to-r from-white/10 to-transparent"
                     />
                   )}
-                  <Icon className="relative z-10 h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-                  <span className="relative z-10">{label}</span>
+                  <div
+                    className={`relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition ${
+                      isActive
+                        ? "bg-white/20 text-white"
+                        : "bg-cyan-50 text-cyan-700 group-hover:bg-cyan-100 dark:bg-cyan-500/15 dark:text-cyan-300 dark:group-hover:bg-cyan-500/25"
+                    }`}
+                  >
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <div className="relative z-10 min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`font-mono text-[10px] font-bold ${
+                          isActive ? "text-cyan-100" : "text-cyan-600 dark:text-cyan-400"
+                        }`}
+                      >
+                        {step}
+                      </span>
+                      <span className="truncate text-sm font-bold tracking-tight">
+                        {label}
+                      </span>
+                    </div>
+                    <p
+                      className={`mt-0.5 truncate text-[11px] ${
+                        isActive ? "text-cyan-50/90" : "text-slate-500 dark:text-slate-400"
+                      }`}
+                    >
+                      {subtitle}
+                    </p>
+                  </div>
                 </button>
               );
             })}
           </div>
-
-          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-            <Lock className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-            <span>Pydantic Schema Pass: </span>
-            <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-              {metrics.pydantic_schema_pass_pct ?? 100}%
-            </span>
-          </div>
-        </div>
+        </section>
 
         {/* Tab Content */}
         <AnimatePresence mode="wait">
