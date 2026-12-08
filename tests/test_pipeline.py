@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -152,7 +153,8 @@ def test_fastapi_endpoints():
 
 
 def test_streamlit_app_renders():
-    at = AppTest.from_file("app.py", default_timeout=20).run()
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=20).run()
     assert not at.exception
     assert len(at.tabs) == 3
 
