@@ -9,11 +9,12 @@ interface TerminalReplayProps {
 }
 
 const DANGER_TOKENS = /(wget|curl|chmod|\/tmp\/|\/var\/tmp|mirai|mozi|busybox|\/etc\/rc\.local|\/etc\/passwd)/gi;
+const DANGER_TOKEN_TEST = /^(wget|curl|chmod|\/tmp\/|\/var\/tmp|mirai|mozi|busybox|\/etc\/rc\.local|\/etc\/passwd)$/i;
 
 function highlightCommand(cmd: string) {
   const parts = cmd.split(DANGER_TOKENS);
   return parts.map((part, idx) =>
-    DANGER_TOKENS.test(part) ? (
+    DANGER_TOKEN_TEST.test(part) ? (
       <span key={idx} className="rounded bg-red-500/20 px-1 font-semibold text-red-300">
         {part}
       </span>

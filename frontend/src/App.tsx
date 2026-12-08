@@ -83,6 +83,7 @@ export default function App() {
           tRes.json(),
         ]);
         if (!active) return;
+        if (!Array.isArray(tData)) throw new Error("Invalid threats payload");
         setMetrics(mData);
         if (tData.length > 0) {
           setThreats(tData);
@@ -171,7 +172,8 @@ export default function App() {
   async function handleReplay() {
     setReplayError(null);
     const trimmed = replayIp.trim();
-    const ipv4Regex = /^(\d{1,3}\.){3}\d{1,3}$/;
+    const ipv4Regex =
+      /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
     if (!ipv4Regex.test(trimmed)) {
       setReplayError("Enter a valid IPv4 address (e.g. 192.168.56.99)");
       return;
@@ -214,9 +216,14 @@ export default function App() {
   }
 
   function handleCopy(key: string, text: string) {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1600);
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(null), 1600);
+      })
+      .catch(() => {});
   }
 
   function handleDownloadStix(report: ThreatIntelReport) {
@@ -225,8 +232,9 @@ export default function App() {
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
+    const safeSessionId = report.session_id.replace(/[^a-zA-Z0-9_-]/g, "_");
     a.href = url;
-    a.download = `${report.session_id}-stix21.json`;
+    a.download = `${safeSessionId}-stix21.json`;
     a.click();
     URL.revokeObjectURL(url);
   }

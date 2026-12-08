@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -39,6 +40,22 @@ _SHELL_ESC_RE = re.compile(r"(?:^|[;\s|&])(?:enable|system|shell|busybox)(?:$|[;
 _DOWNLOAD_RE = re.compile(r"(?:^|[;\s|&])(?:wget|curl)\s+")
 _PERSIST_RE = re.compile(r"(?:crontab|@reboot|/etc/rc\.)")
 _RECON_RE = re.compile(r"(?:/etc/passwd|/etc/shadow|\buname\b|\bnetstat\b|/proc/cpuinfo)")
+_SAFE_SESSION_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def sanitize_session_id(raw_sid: Any) -> str:
+    """Restrict session_id to safe filename/identifier characters, hashing invalid values."""
+    sid = str(raw_sid or "").strip()
+    if _SAFE_SESSION_RE.match(sid) and ".." not in sid:
+        return sid
+    return "sess-" + hashlib.sha256(sid.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        return float(val) if val is not None else default
+    except (TypeError, ValueError):
+        return default
 
 
 def load_cowrie_events(log_path: Path = SAMPLE_LOG_PATH) -> List[Dict[str, Any]]:
@@ -53,13 +70,18 @@ def load_cowrie_events(log_path: Path = SAMPLE_LOG_PATH) -> List[Dict[str, Any]]
 
 def extract_session_features(events: List[Dict[str, Any]]) -> pd.DataFrame:
     """Aggregate raw Cowrie events into one feature row per honeypot session."""
-    if not events:
+    if not isinstance(events, list) or not events:
         return pd.DataFrame(columns=SESSION_COLUMNS)
 
     grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for ev in events:
-        sid = str(ev.get("session", "unknown"))
+        if not isinstance(ev, dict):
+            continue
+        sid = sanitize_session_id(ev.get("session", "unknown"))
         grouped[sid].append(ev)
+
+    if not grouped:
+        return pd.DataFrame(columns=SESSION_COLUMNS)
 
     rows: List[Dict[str, Any]] = []
     for sid, evs in grouped.items():
@@ -85,7 +107,7 @@ def extract_session_features(events: List[Dict[str, Any]]) -> pd.DataFrame:
             if e.get("eventid") in ("cowrie.login.failed", "cowrie.login.success")
         ]
         duration = next(
-            (float(e.get("duration", 0.0)) for e in evs if e.get("eventid") == "cowrie.session.closed"),
+            (_safe_float(e.get("duration", 0.0)) for e in evs if e.get("eventid") == "cowrie.session.closed"),
             0.0,
         )
 
@@ -136,5 +158,6 @@ def extract_session_features(events: List[Dict[str, Any]]) -> pd.DataFrame:
 def persist_sessions_sqlite(df: pd.DataFrame, db_path: Path = DB_PATH) -> None:
     """Persist triaged session features into SQLite for API & audit trail."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
+    with sqlite3.connect(db_path, timeout=30.0) as conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
         df.to_sql("sessions", conn, if_exists="replace", index=False)

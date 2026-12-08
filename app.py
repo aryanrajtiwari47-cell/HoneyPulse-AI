@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import io
 import json
+import logging
 import math
 import time
 import zipfile
@@ -15,10 +16,16 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.config import AVG_INTEL_OUTPUT_TOKENS, AVG_RAW_SESSION_TOKENS, SAMPLE_LOG_PATH
-from src.etl import extract_session_features, load_cowrie_events, persist_sessions_sqlite
+from src.etl import extract_session_features, load_cowrie_events, persist_sessions_sqlite, sanitize_session_id
 from src.generate_sample_data import LIVE_SCENARIOS, generate_cowrie_dataset, make_live_replay_attack
 from src.llm_intel import ThreatIntelReport, generate_threat_intel
 from src.ml_gate import run_ml_triage_gate
+
+logger = logging.getLogger(__name__)
+
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_UPLOAD_EVENTS = 2000
+MAX_EXTRA_EVENTS = 50
 
 st.set_page_config(
     page_title="HoneyPulse AI · IoT Threat-Intel Command Center",
@@ -127,7 +134,7 @@ st.markdown(
 )
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=8, ttl=300)
 def _run_cached_pipeline(events_json: str, ml_threshold: float) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     events = json.loads(events_json)
     df = extract_session_features(events)
@@ -138,9 +145,10 @@ def _run_cached_pipeline(events_json: str, ml_threshold: float) -> Tuple[pd.Data
 def _build_defense_pack_zip(report: ThreatIntelReport) -> bytes:
     """Bundle STIX 2.1 JSON, iptables script, and Markdown executive brief into a ZIP."""
     buf = io.BytesIO()
+    safe_sid = sanitize_session_id(report.session_id)
     mitre_lines = "\n".join(f"- **{m.technique_id}** — {m.name} ({m.tactic})" for m in report.mitre_techniques)
     brief = (
-        f"# HoneyPulse AI — Incident Brief ({report.session_id})\n\n"
+        f"# HoneyPulse AI — Incident Brief ({safe_sid})\n\n"
         f"- **Severity:** {report.severity} (ML Risk: {report.ml_risk_score} · Override Locked: {report.ml_override_locked})\n"
         f"- **Attacker IP:** `{report.src_ip}`\n"
         f"- **Target Sensor:** `{report.iocs.targeted_sensor}`\n"
@@ -153,14 +161,14 @@ def _build_defense_pack_zip(report: ThreatIntelReport) -> bytes:
     )
     script = (
         "#!/usr/bin/env bash\n"
-        f"# HoneyPulse AI Defense Rule for session {report.session_id}\n"
+        f"# HoneyPulse AI Defense Rule for session {safe_sid}\n"
         f"{report.iptables_rule}\n"
         f"# Optional fail2ban: {report.fail2ban_hint}\n"
     )
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(f"stix_21_{report.session_id}.json", json.dumps(report.stix_bundle, indent=2))
-        zf.writestr(f"iptables_block_{report.session_id}.sh", script)
-        zf.writestr(f"executive_brief_{report.session_id}.md", brief)
+        zf.writestr(f"stix_21_{safe_sid}.json", json.dumps(report.stix_bundle, indent=2))
+        zf.writestr(f"iptables_block_{safe_sid}.sh", script)
+        zf.writestr(f"executive_brief_{safe_sid}.md", brief)
     return buf.getvalue()
 
 
@@ -225,8 +233,11 @@ def _build_dna_network_graph(escalated: pd.DataFrame) -> go.Figure:
             ip_y.append(iy)
             ip_text.append(row["src_ip"])
             ip_hover.append(
-                f"<b>{row['src_ip']}</b><br>Session: {row['session_id']}<br>"
-                f"Sensor: {row['sensor']}<br>Risk: {row['ml_risk_score']}<br>DNA: {dna}"
+                f"<b>{html.escape(str(row['src_ip']))}</b><br>"
+                f"Session: {html.escape(str(row['session_id']))}<br>"
+                f"Sensor: {html.escape(str(row['sensor']))}<br>"
+                f"Risk: {html.escape(str(row['ml_risk_score']))}<br>"
+                f"DNA: {html.escape(str(dna))}"
             )
             edge_x.extend([hx, ix, None])
             edge_y.extend([hy, iy, None])
@@ -307,16 +318,19 @@ with st.sidebar:
         label_visibility="collapsed",
     )
     if st.button("⚡ Launch Simulated Attack", width="stretch", type="primary"):
-        ip_suffix = 90 + (len(st.session_state.extra_events) % 150)
-        sim_ip = f"192.168.56.{ip_suffix}"
-        new_evts = make_live_replay_attack(src_ip=sim_ip, attack_type=selected_scenario)
-        st.session_state.extra_events.extend(new_evts)
-        st.session_state.last_trace = {
-            "label": LIVE_SCENARIOS[selected_scenario]["label"],
-            "ip": sim_ip,
-            "session_id": new_evts[0]["session"],
-        }
-        st.toast(f"Captured {LIVE_SCENARIOS[selected_scenario]['label']} from {sim_ip}!", icon="🚨")
+        if len(st.session_state.extra_events) >= MAX_EXTRA_EVENTS:
+            st.warning(f"Simulated attack buffer reached ({MAX_EXTRA_EVENTS} events). Reset to launch more.")
+        else:
+            ip_suffix = 90 + (len(st.session_state.extra_events) % 150)
+            sim_ip = f"192.168.56.{ip_suffix}"
+            new_evts = make_live_replay_attack(src_ip=sim_ip, attack_type=selected_scenario)
+            st.session_state.extra_events.extend(new_evts)
+            st.session_state.last_trace = {
+                "label": LIVE_SCENARIOS[selected_scenario]["label"],
+                "ip": sim_ip,
+                "session_id": new_evts[0]["session"],
+            }
+            st.toast(f"Captured {LIVE_SCENARIOS[selected_scenario]['label']} from {sim_ip}!", icon="🚨")
 
     if st.session_state.extra_events:
         if st.button("↺ Reset Simulated Attacks", width="stretch"):
@@ -359,14 +373,30 @@ if not SAMPLE_LOG_PATH.exists():
 
 base_events = load_cowrie_events(SAMPLE_LOG_PATH)
 if uploaded_file is not None:
-    try:
-        raw_txt = uploaded_file.getvalue().decode("utf-8").strip()
-        if raw_txt.startswith("["):
-            base_events = json.loads(raw_txt)
-        else:
-            base_events = [json.loads(line) for line in raw_txt.splitlines() if line.strip()]
-    except Exception as exc:
-        st.error(f"Could not parse uploaded Cowrie log: {exc}")
+    if uploaded_file.size > MAX_UPLOAD_BYTES:
+        st.error("Uploaded file exceeds the 5 MB limit.")
+    else:
+        try:
+            raw_txt = uploaded_file.getvalue().decode("utf-8").strip()
+            if not raw_txt:
+                parsed_events: List[Dict[str, Any]] = []
+            elif raw_txt.startswith("["):
+                loaded = json.loads(raw_txt)
+                if not isinstance(loaded, list):
+                    raise ValueError("JSON root must be an array of Cowrie event objects.")
+                parsed_events = loaded
+            else:
+                parsed_events = [json.loads(line) for line in raw_txt.splitlines() if line.strip()]
+
+            if not all(isinstance(ev, dict) for ev in parsed_events):
+                raise ValueError("All Cowrie log entries must be JSON objects.")
+            if len(parsed_events) > MAX_UPLOAD_EVENTS:
+                st.error(f"Uploaded log exceeds the {MAX_UPLOAD_EVENTS:,}-event limit.")
+            else:
+                base_events = parsed_events
+        except Exception as exc:
+            logger.warning("Uploaded Cowrie log parse failure: %s", exc)
+            st.error("Could not parse uploaded Cowrie log. Ensure it is valid UTF-8 JSON or NDJSON.")
 
 all_events = base_events + st.session_state.extra_events
 triaged_df, metrics = _run_cached_pipeline(json.dumps(all_events), ml_threshold)
@@ -477,7 +507,12 @@ with tab_card:
             row_dict: Dict[str, Any] = filtered_esc.iloc[chosen_idx].to_dict()
 
             t_intel_start = time.perf_counter()
-            report = generate_threat_intel(row_dict)
+            try:
+                report = generate_threat_intel(row_dict)
+            except ValueError as exc:
+                logger.warning("Threat intel validation error for session %s: %s", row_dict.get("session_id"), exc)
+                st.error("Selected session contains an invalid IP address or malformed fields and cannot be enriched.")
+                st.stop()
             intel_ms = round((time.perf_counter() - t_intel_start) * 1000.0, 2)
 
             esc_sev = html.escape(report.severity)
@@ -553,12 +588,13 @@ with tab_card:
                     unsafe_allow_html=True,
                 )
                 st.code(f"{report.iptables_rule}\n# {report.fail2ban_hint}", language="bash")
+                safe_dl_sid = sanitize_session_id(report.session_id)
                 b1, b2 = st.columns(2)
                 with b1:
                     st.download_button(
                         label="📦 Full Defense Pack (.zip)",
                         data=_build_defense_pack_zip(report),
-                        file_name=f"honeypulse_defense_pack_{report.session_id}.zip",
+                        file_name=f"honeypulse_defense_pack_{safe_dl_sid}.zip",
                         mime="application/zip",
                         width="stretch",
                         type="primary",
@@ -567,7 +603,7 @@ with tab_card:
                     st.download_button(
                         label="⬇️ STIX 2.1 Only (.json)",
                         data=json.dumps(report.stix_bundle, indent=2),
-                        file_name=f"honeypulse_{report.session_id}_stix21.json",
+                        file_name=f"honeypulse_{safe_dl_sid}_stix21.json",
                         mime="application/json",
                         width="stretch",
                     )

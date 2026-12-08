@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import threading
+import time
+from collections import defaultdict, deque
 from functools import lru_cache
-from typing import Any, Dict, List
+from typing import Any, Deque, Dict, List
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.config import SAMPLE_LOG_PATH
@@ -20,17 +24,44 @@ app = FastAPI(
     version="1.0.0",
 )
 
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+_env_cors = os.getenv("HONEYPULSE_CORS_ORIGINS", "").strip()
+_CORS_ORIGINS = (
+    [o.strip() for o in _env_cors.split(",") if o.strip() and o.strip() != "*"]
+    if _env_cors
+    else _DEFAULT_CORS_ORIGINS
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ],
+    allow_origins=_CORS_ORIGINS,
     allow_methods=["GET", "POST"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+_REPLAY_RATE_LIMIT = 10
+_REPLAY_WINDOW_SEC = 60.0
+_replay_lock = threading.Lock()
+_replay_hits: Dict[str, Deque[float]] = defaultdict(deque)
+
+
+def _check_replay_rate_limit(client_ip: str) -> None:
+    now = time.monotonic()
+    with _replay_lock:
+        hits = _replay_hits[client_ip]
+        while hits and (now - hits[0]) >= _REPLAY_WINDOW_SEC:
+            hits.popleft()
+        if len(hits) >= _REPLAY_RATE_LIMIT:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded for /replay. Please wait before retrying.",
+            )
+        hits.append(now)
 
 
 @lru_cache(maxsize=1)
@@ -71,8 +102,10 @@ def get_threat(session_id: str) -> Dict[str, Any]:
 
 
 @app.post("/replay")
-def replay_live_attack(src_ip: str = "192.168.56.99") -> Dict[str, Any]:
+def replay_live_attack(request: Request, src_ip: str = "192.168.56.99") -> Dict[str, Any]:
     """Simulate a live Mirai-ARM7 attack through the full Hybrid ML + LLM pipeline without mutating disk state."""
+    client_ip = request.client.host if request.client else "unknown"
+    _check_replay_rate_limit(client_ip)
     try:
         clean_ip = validate_ip(src_ip)
     except ValueError as exc:

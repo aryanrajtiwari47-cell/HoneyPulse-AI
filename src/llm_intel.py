@@ -29,6 +29,11 @@ class ExtractedIOCs(BaseModel):
     targeted_sensor: str
 
 
+class GeminiEnrichmentOutput(BaseModel):
+    attack_summary: str = Field(..., min_length=1, max_length=1200)
+    adaptive_decoy_hint: str = Field(..., min_length=1, max_length=600)
+
+
 class ThreatIntelReport(BaseModel):
     session_id: str
     src_ip: str
@@ -70,7 +75,9 @@ def _build_stix_bundle(
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     indicator_id = f"indicator--{uuid.uuid5(uuid.NAMESPACE_DNS, f'{session_id}-{src_ip}')}"
 
-    clauses = [f"ipv4-addr:value = '{_escape_stix_value(src_ip)}'"]
+    ip_obj = ipaddress.ip_address(src_ip)
+    stix_ip_key = "ipv6-addr:value" if ip_obj.version == 6 else "ipv4-addr:value"
+    clauses = [f"{stix_ip_key} = '{_escape_stix_value(src_ip)}'"]
     for u in payload_urls:
         clauses.append(f"url:value = '{_escape_stix_value(u)}'")
     pattern = "[" + " OR ".join(clauses) + "]"
@@ -168,6 +175,7 @@ def _deterministic_intel(row: Dict[str, Any], engine_label: str = "deterministic
         payload_urls=urls,
     )
 
+    fw_bin = "ip6tables" if ipaddress.ip_address(src_ip).version == 6 else "iptables"
     return ThreatIntelReport(
         session_id=str(row["session_id"]),
         src_ip=src_ip,
@@ -184,7 +192,7 @@ def _deterministic_intel(row: Dict[str, Any], engine_label: str = "deterministic
             payload_urls=urls,
             targeted_sensor=str(row.get("sensor", "iot-decoy-01")),
         ),
-        iptables_rule=f"iptables -A INPUT -s {src_ip} -j DROP",
+        iptables_rule=f"{fw_bin} -A INPUT -s {src_ip} -j DROP",
         fail2ban_hint=f"fail2ban-client set cowrie-iot banip {src_ip}",
         adaptive_decoy_hint=decoy_hint,
         stix_bundle=stix,
@@ -205,13 +213,17 @@ def generate_threat_intel(row: Dict[str, Any], use_gemini: bool = True) -> Threa
         from google import genai  # type: ignore
 
         client = genai.Client(api_key=GEMINI_API_KEY)
-        untrusted_payload = json.dumps(
-            {
-                "src_ip": base_report.src_ip,
-                "sensor": str(row.get("sensor", ""))[:80],
-                "behavioral_dna": base_report.behavioral_dna,
-                "commands": str(row.get("commands_text", ""))[:600],
-            }
+        untrusted_payload = (
+            json.dumps(
+                {
+                    "src_ip": base_report.src_ip,
+                    "sensor": str(row.get("sensor", ""))[:80],
+                    "behavioral_dna": base_report.behavioral_dna,
+                    "commands": str(row.get("commands_text", ""))[:600],
+                }
+            )
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
         )
         prompt = (
             "You are an IoT cybersecurity threat-intelligence analyst. "
@@ -223,14 +235,15 @@ def generate_threat_intel(row: Dict[str, Any], use_gemini: bool = True) -> Threa
         resp = client.models.generate_content(
             model=GEMINI_MODEL,
             contents=prompt,
-            config={"response_mime_type": "application/json"},
+            config={
+                "response_mime_type": "application/json",
+                "response_schema": GeminiEnrichmentOutput,
+            },
         )
-        parsed = json.loads((resp.text or "").strip())
-        if parsed.get("attack_summary"):
-            base_report.attack_summary = str(parsed["attack_summary"])
-            base_report.stix_bundle["objects"][0]["description"] = base_report.attack_summary
-        if parsed.get("adaptive_decoy_hint"):
-            base_report.adaptive_decoy_hint = str(parsed["adaptive_decoy_hint"])
+        validated = GeminiEnrichmentOutput.model_validate_json((resp.text or "").strip())
+        base_report.attack_summary = validated.attack_summary.strip()
+        base_report.stix_bundle["objects"][0]["description"] = base_report.attack_summary
+        base_report.adaptive_decoy_hint = validated.adaptive_decoy_hint.strip()
         base_report.engine_used = f"{GEMINI_MODEL} (Pydantic-locked + ML override)"
         return base_report
     except Exception as exc:
